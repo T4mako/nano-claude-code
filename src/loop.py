@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from tools.registry import _tools, handlers
+from tools.todo import TODO
 from tools.message import normalize_messages
 from utils.logging import save_log
 
@@ -32,8 +33,11 @@ MODEL = os.getenv("MODEL_ID", "")
 
 # 系统提示词
 SYSTEM = (
-    f"You are a coding agent at {os.getcwd()}. "
-    "Use tools to solve tasks. Act, don't explain."
+    f"You are a coding agent at {os.getcwd()} (Windows). "
+    "Use Windows-compatible commands (dir, type, findstr, etc.). "
+    "Use the todo tool for multi-step work. "
+    "Keep exactly one step in_progress when a task has multiple steps. "
+    "Refresh the plan as work advances. Prefer tools over prose."
 )
 
 
@@ -77,6 +81,8 @@ def turn(state: LoopState, user_text: str) -> str | None:
             state.turn_count += 1
             return response.choices[0].message.content
 
+        
+        used_todo = False # 是否调用 Todo 工具
         # 工具执行
         for tc in response.choices[0].message.tool_calls:
             raw = tc.function.arguments
@@ -99,6 +105,18 @@ def turn(state: LoopState, user_text: str) -> str | None:
                 "tool_call_id": tc.id,
                 "content": output,
             })
+            if tc.function.name == "todo":
+                used_todo = True
+
+        # 未更新计划时，记录并可能注入提醒
+        if not used_todo:
+            TODO.note_round_without_update()
+            reminder = TODO.reminder()
+            if reminder:
+                state.messages.append({
+                    "role": "user",
+                    "content": reminder,
+                })
 
 
 def agent_loop(state: LoopState) -> None:

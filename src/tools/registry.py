@@ -1,5 +1,21 @@
+import os
+import shutil
 import subprocess
 from tools.sandbox import WORKDIR, safe_path, check_command
+from tools.todo import TODO
+
+
+def _resolve_shell() -> str:
+    """Pick a shell executable that exists on the current platform."""
+    if os.name == "nt":
+        # Windows: prefer COMSPEC (usually cmd.exe)
+        return os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
+
+    # POSIX: prefer bash, then sh
+    return shutil.which("bash") or shutil.which("sh") or "/bin/sh"
+
+
+_SHELL = _resolve_shell()
 
 # 工具元信息
 _tools = [
@@ -61,6 +77,37 @@ _tools = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "todo",
+            "description": "Rewrite the current session plan for multi-step work.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "content": {"type": "string"},
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["pending", "in_progress", "completed"],
+                                },
+                                "activeForm": {
+                                    "type": "string",
+                                    "description": "Optional present-continuous label.",
+                                },
+                            },
+                            "required": ["content", "status"],
+                        },
+                    },
+                },
+                "required": ["items"],
+            },
+        },
+    },
 ]
 
 # 具体执行逻辑
@@ -69,18 +116,22 @@ def _bash(command: str, timeout: int = 120) -> str:
     check_command(command)
     try:
         r = subprocess.run(
-            command, shell=True, cwd=WORKDIR,
+            command, shell=True, executable=_SHELL, cwd=WORKDIR,
             capture_output=True, text=True, timeout=timeout,
         )
         out = (r.stdout + r.stderr).strip()
         return out[:50000] if out else "(no output)"
     except subprocess.TimeoutExpired:
         return "Error: Timeout (120s)"
+    except FileNotFoundError as e:
+        return f"Error: Shell not found ({_SHELL}): {e}"
+    except Exception as e:
+        return f"Error: {e}"
 
 
 def _read_file(path: str, limit: int | None = None) -> str:
     try:
-        text = safe_path(path).read_text()
+        text = safe_path(path).read_text(encoding="utf-8")
         lines = text.splitlines()
         if limit and limit < len(lines):
             lines = lines[:limit] + [f"... ({len(lines) - limit} more lines)"]
@@ -93,7 +144,7 @@ def _write_file(path: str, content: str) -> str:
     try:
         fp = safe_path(path)
         fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_text(content)
+        fp.write_text(content, encoding="utf-8")
         return f"Wrote {len(content)} bytes to {path}"
     except Exception as e:
         return f"Error: {e}"
@@ -102,7 +153,7 @@ def _write_file(path: str, content: str) -> str:
 def _edit_file(path: str, old_text: str, new_text: str) -> str:
     try:
         fp = safe_path(path)
-        content = fp.read_text()
+        content = fp.read_text(encoding="utf-8")
         if old_text not in content:
             return f"Error: Text not found in {path}"
         fp.write_text(content.replace(old_text, new_text, 1))
@@ -117,4 +168,5 @@ handlers: dict[str, callable] = {
     "read_file": _read_file,
     "write_file": _write_file,
     "edit_file": _edit_file,
+    "todo": lambda items: TODO.update(items),
 }
