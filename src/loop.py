@@ -22,6 +22,13 @@ from tools.todo import TODO
 from tools.message import normalize_messages
 from utils.logging import save_log
 from utils.system_prompt import SYSTEM
+from compression.context import (
+    CompactState,
+    persist_large_output,
+    pre_api_compress,
+    compact_history,
+    track_recent_file,
+)
 
 load_dotenv(override=True)
 
@@ -31,6 +38,9 @@ client = OpenAI(
     api_key=os.getenv("API_KEY"),
 )
 MODEL = os.getenv("MODEL_ID", "")
+
+# 上下文压缩状态（全局单例）
+COMPACT_STATE = CompactState()
 
 
 @dataclass
@@ -45,6 +55,10 @@ def turn(state: LoopState, user_text: str) -> str | None:
     state.messages.append({"role": "user", "content": user_text})
 
     while True:
+        # API 调用前压缩（两层：旧工具结果 + 上下文过大时自动摘要）
+        pre_api_compress(client, MODEL, state.messages, COMPACT_STATE)
+
+        # API 调用
         response = client.chat.completions.create(
             model=MODEL,
             messages=normalize_messages(state.messages),
@@ -73,8 +87,10 @@ def turn(state: LoopState, user_text: str) -> str | None:
             state.turn_count += 1
             return response.choices[0].message.content
 
-        
-        used_todo = False # 是否调用 Todo 工具
+        used_todo = False   # 是否调用 Todo 工具
+        manual_compact = False # 是否调用 Compact 工具
+        compact_focus = None
+
         # 工具执行
         for tc in response.choices[0].message.tool_calls:
             raw = tc.function.arguments
@@ -84,9 +100,12 @@ def turn(state: LoopState, user_text: str) -> str | None:
             # 获取执行结果
             output = fn(**args) if fn else f"Unknown tool: {tc.function.name}"
 
-            # 工具结果截断
-            if len(output) > 50000:
-                output = output[:50000] + "\n... (truncated)"
+            # 工具执行结果过长时持久化并替换为占位符
+            output = persist_large_output(tc.id, output)
+
+            # 为压缩后的摘要保存文件访问记录
+            if tc.function.name == "read_file" and "path" in args:
+                track_recent_file(COMPACT_STATE, args["path"])
 
             print(f"> {tc.function.name}:")
             print(output[:200])
@@ -97,8 +116,19 @@ def turn(state: LoopState, user_text: str) -> str | None:
                 "tool_call_id": tc.id,
                 "content": output,
             })
+
             if tc.function.name == "todo":
                 used_todo = True
+
+            if tc.function.name == "compact":
+                manual_compact = True
+                compact_focus = args.get("focus")
+
+        if manual_compact:
+            print("[compression] manual compact triggered")
+            state.messages[:] = compact_history(
+                client, MODEL, state.messages, COMPACT_STATE, focus=compact_focus,
+            )
 
         # 未更新计划时，记录并可能注入提醒
         if not used_todo:
@@ -109,7 +139,6 @@ def turn(state: LoopState, user_text: str) -> str | None:
                     "role": "user",
                     "content": reminder,
                 })
-
 
 def agent_loop(state: LoopState) -> None:
     log_path = save_log(state.messages, MODEL, state.turn_count, tools=_tools)

@@ -135,6 +135,26 @@ _tools = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "compact",
+            "description": (
+                "Summarize the conversation so far to free up context space. "
+                "The full history is saved to disk before summarizing. "
+                "Call this when the conversation feels too long or repetitive."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "focus": {
+                        "type": "string",
+                        "description": "Optional key topic to preserve in the summary.",
+                    },
+                },
+            },
+        },
+    },
 ]
 
 # 具体执行逻辑
@@ -201,6 +221,11 @@ def _load_skill(name: str) -> str:
     return SKILL_REGISTRY.load_full_text(name)
 
 
+def _compact(focus: str = "") -> str:
+    # 占位符——实际的压缩操作将在本循环返回后由循环处理
+    return "Compacting conversation..."
+
+
 # 工具映射表
 handlers: dict[str, callable] = {
     "bash": _bash,
@@ -210,4 +235,5 @@ handlers: dict[str, callable] = {
     "task": _task,
     "todo": lambda items: TODO.update(items),
     "load_skill": _load_skill,
+    "compact": _compact,
 }

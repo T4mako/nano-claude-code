@@ -1,0 +1,16 @@
+COMPRESS_SYSTEM = (
+    "Summarize this coding-agent conversation so work can continue.\n"
+    "Preserve:\n"
+    "1. The current goal and what remains to be done\n"
+    "2. Key findings, decisions, and error resolutions\n"
+    "3. Files that were read or modified (with path and brief purpose)\n"
+    "4. User constraints, preferences, and explicit instructions\n"
+    "5. Configuration values (model name, API format, env vars)\n"
+    "\n"
+    "Rules:\n"
+    "- DO NOT invent or guess file paths; only list files that actually appeared in the conversation\n"
+    "- DO NOT suggest re-reading files that were already shown in the conversation\n"
+    "- DO NOT fabricate function names, imports, or project structure that wasn't confirmed\n"
+    "- Keep the summary concise; prefer bullet points over paragraphs\n"
+    "- If the conversation contains code snippets that are critical to the current task, keep them"
+)
