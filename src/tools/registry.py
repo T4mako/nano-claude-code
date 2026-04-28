@@ -95,6 +95,18 @@ _tools = [
     {
         "type": "function",
         "function": {
+            "name": "load_skill",
+            "description": "Load the full body of a named skill into the current context.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "todo",
             "description": "Rewrite the current session plan for multi-step work.",
             "parameters": {
@@ -184,6 +196,11 @@ def _task(prompt: str, description: str = "") -> str:
     return run_subagent(prompt, description)
 
 
+def _load_skill(name: str) -> str:
+    from tools.skills import SKILL_REGISTRY
+    return SKILL_REGISTRY.load_full_text(name)
+
+
 # 工具映射表
 handlers: dict[str, callable] = {
     "bash": _bash,
@@ -192,4 +209,5 @@ handlers: dict[str, callable] = {
     "edit_file": _edit_file,
     "task": _task,
     "todo": lambda items: TODO.update(items),
+    "load_skill": _load_skill,
 }

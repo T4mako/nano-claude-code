@@ -3,6 +3,7 @@ import os
 
 from openai import OpenAI
 from tools.registry import _tools as PARENT_TOOLS
+from utils.subagent_prompt import SUBAGENT_SYSTEM
 
 client = OpenAI(
     base_url=os.getenv("BASE_URL"),
@@ -15,13 +16,6 @@ _EXCLUDED = {"task", "todo"}
 SUBAGENT_TOOLS = [
     t for t in PARENT_TOOLS if t["function"]["name"] not in _EXCLUDED
 ]
-
-# Subagent 系统提示词
-SUBAGENT_SYSTEM = (
-    f"You are a coding subagent at {os.getcwd()} (Windows). "
-    "Complete the given task, then summarize your findings. "
-)
-
 
 def run_subagent(prompt: str, description: str = "") -> str:
     # 生成一个具有全新上下文的子代理，并返回其最终文本响应。

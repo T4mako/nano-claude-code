@@ -21,6 +21,7 @@ from tools.registry import _tools, handlers
 from tools.todo import TODO
 from tools.message import normalize_messages
 from utils.logging import save_log
+from utils.system_prompt import SYSTEM
 
 load_dotenv(override=True)
 
@@ -30,15 +31,6 @@ client = OpenAI(
     api_key=os.getenv("API_KEY"),
 )
 MODEL = os.getenv("MODEL_ID", "")
-
-# 系统提示词
-SYSTEM = (
-    f"You are a coding agent at {os.getcwd()} (Windows). "
-    "Use Windows-compatible commands (dir, type, findstr, etc.). "
-    "Use the todo tool for multi-step work. "
-    "Keep exactly one step in_progress when a task has multiple steps. "
-    "Refresh the plan as work advances. Prefer tools over prose."
-)
 
 
 @dataclass

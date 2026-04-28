@@ -85,5 +85,5 @@ class TodoManager:
         return "\n".join(lines)
 
 
-# 全局单例
+# 全局单例，供其他模块使用
 TODO = TodoManager()
