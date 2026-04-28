@@ -80,6 +80,21 @@ _tools = [
     {
         "type": "function",
         "function": {
+            "name": "task",
+            "description": "Spawn a subagent with fresh context. It shares the filesystem but not conversation history.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Full instructions for the subagent"},
+                    "description": {"type": "string", "description": "Short label for the subtask"},
+                },
+                "required": ["prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "todo",
             "description": "Rewrite the current session plan for multi-step work.",
             "parameters": {
@@ -162,11 +177,19 @@ def _edit_file(path: str, old_text: str, new_text: str) -> str:
         return f"Error: {e}"
 
 
+def _task(prompt: str, description: str = "") -> str:
+    """Delegate to a subagent with fresh context isolation."""
+    from agents.subagent import run_subagent
+
+    return run_subagent(prompt, description)
+
+
 # 工具映射表
 handlers: dict[str, callable] = {
     "bash": _bash,
     "read_file": _read_file,
     "write_file": _write_file,
     "edit_file": _edit_file,
+    "task": _task,
     "todo": lambda items: TODO.update(items),
 }
