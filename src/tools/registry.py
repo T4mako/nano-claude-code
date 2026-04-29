@@ -1,7 +1,7 @@
 import os
 import shutil
 import subprocess
-from tools.sandbox import WORKDIR, safe_path, check_command
+from tools.sandbox import WORKDIR, safe_path
 from tools.todo import TODO
 
 
@@ -159,8 +159,7 @@ _tools = [
 
 # 具体执行逻辑
 def _bash(command: str, timeout: int = 120) -> str:
-    # 如果是危险命令，退出
-    check_command(command)
+    # 危险命令检查已移至 permission/validator.py（由 loop.py 在执行前调用）
     try:
         r = subprocess.run(
             command, shell=True, executable=_SHELL, cwd=WORKDIR,
@@ -237,3 +236,8 @@ handlers: dict[str, callable] = {
     "load_skill": _load_skill,
     "compact": _compact,
 }
+
+
+# 工具分类（单一来源：permission 模块从此处读取）
+READ_ONLY_TOOLS = {"read_file", "load_skill", "todo", "compact", "task"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash"}

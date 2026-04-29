@@ -22,6 +22,7 @@ from tools.todo import TODO
 from tools.message import normalize_messages
 from utils.logging import save_log
 from utils.system_prompt import SYSTEM
+from permission import PermissionManager, MODES
 from compression.context import (
     CompactState,
     persist_large_output,
@@ -41,6 +42,9 @@ MODEL = os.getenv("MODEL_ID", "")
 
 # 上下文压缩状态（全局单例）
 COMPACT_STATE = CompactState()
+
+# 权限管理器（全局单例，模式可在运行时通过 /mode 切换）
+PERMS = PermissionManager(mode="default")
 
 
 @dataclass
@@ -91,25 +95,41 @@ def turn(state: LoopState, user_text: str) -> str | None:
         manual_compact = False # 是否调用 Compact 工具
         compact_focus = None
 
-        # 工具执行
+        # 工具执行（权限管道：deny → mode → allow → ask）
         for tc in response.choices[0].message.tool_calls:
             raw = tc.function.arguments
             args = raw if isinstance(raw, dict) else (json.loads(raw) if raw else {})
-            # 获取执行函数
-            fn = handlers.get(tc.function.name)
-            # 获取执行结果
-            output = fn(**args) if fn else f"Unknown tool: {tc.function.name}"
+            tool_name = tc.function.name
+
+            # ---- 权限检查 ----
+            decision = PERMS.check(tool_name, args)
+
+            if decision["behavior"] == "deny":
+                output = f"Permission denied: {decision['reason']}"
+                print(f"  [DENIED] {tool_name}: {decision['reason']}")
+
+            elif decision["behavior"] == "ask":
+                if PERMS.ask_user(tool_name, args):
+                    fn = handlers.get(tool_name)
+                    output = fn(**args) if fn else f"Unknown tool: {tool_name}"
+                    print(f"> {tool_name}: {str(output)[:200]}")
+                    print()
+                else:
+                    output = f"Permission denied by user for {tool_name}"
+                    print(f"  [USER DENIED] {tool_name}")
+
+            else:  # allow
+                fn = handlers.get(tool_name)
+                output = fn(**args) if fn else f"Unknown tool: {tool_name}"
+                print(f"> {tool_name}: {str(output)[:200]}")
+                print()
 
             # 工具执行结果过长时持久化并替换为占位符
             output = persist_large_output(tc.id, output)
 
             # 为压缩后的摘要保存文件访问记录
-            if tc.function.name == "read_file" and "path" in args:
+            if tool_name == "read_file" and "path" in args:
                 track_recent_file(COMPACT_STATE, args["path"])
-
-            print(f"> {tc.function.name}:")
-            print(output[:200])
-            print()
 
             state.messages.append({
                 "role": "tool",
@@ -117,10 +137,10 @@ def turn(state: LoopState, user_text: str) -> str | None:
                 "content": output,
             })
 
-            if tc.function.name == "todo":
+            if tool_name == "todo":
                 used_todo = True
 
-            if tc.function.name == "compact":
+            if tool_name == "compact":
                 manual_compact = True
                 compact_focus = args.get("focus")
 
@@ -157,6 +177,22 @@ def agent_loop(state: LoopState) -> None:
             if not query.strip():
                 continue
 
+            # /mode 命令：切换权限模式
+            if query.startswith("/mode"):
+                parts = query.split()
+                if len(parts) == 2 and parts[1] in MODES:
+                    PERMS.mode = parts[1]
+                    print(f"[Switched to {parts[1]} mode]")
+                else:
+                    print(f"Usage: /mode <{'|'.join(MODES)}>")
+                continue
+
+            # /rules 命令：显示当前规则
+            if query.strip() == "/rules":
+                for i, rule in enumerate(PERMS.rules):
+                    print(f"  {i}: {rule}")
+                continue
+
             response = turn(state, query)
             if response:
                 print(response)
@@ -168,6 +204,13 @@ def agent_loop(state: LoopState) -> None:
 
 
 if __name__ == "__main__":
+    # 启动时选择权限模式
+    print(f"Permission modes: {', '.join(MODES)}")
+    mode_input = input("Mode [default]: ").strip().lower() or "default"
+    if mode_input in MODES:
+        PERMS.mode = mode_input
+    print(f"[Permission mode: {PERMS.mode}]")
+
     state = LoopState(
         messages=[{"role": "system", "content": SYSTEM}],
     )
