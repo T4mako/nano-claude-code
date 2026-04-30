@@ -155,6 +155,83 @@ _tools = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_memory",
+            "description": (
+                "Save a persistent memory to disk. Memories survive across sessions. "
+                "Use types: user (role/preferences), feedback (corrections/approvals), "
+                "project (goals/initiatives), reference (external resources). "
+                "If a memory with the same name exists, it is overwritten."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Short identifier for the memory (used as filename).",
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "The memory content.",
+                    },
+                    "type": {
+                        "type": "string",
+                        "enum": ["user", "feedback", "project", "reference"],
+                        "description": "Memory category.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "One-line summary for the index.",
+                    },
+                },
+                "required": ["name", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_memory",
+            "description": "Search all persisted memories by keyword. Returns matching entries.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {
+                        "type": "string",
+                        "description": "Keyword to search across name, description, and body.",
+                    },
+                },
+                "required": ["keyword"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_memories",
+            "description": "List all persisted memories (name, type, description).",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_memory",
+            "description": "Delete a persisted memory by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Name of the memory to delete."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
 ]
 
 # 具体执行逻辑
@@ -225,6 +302,46 @@ def _compact(focus: str = "") -> str:
     return "Compacting conversation..."
 
 
+# Memory 工具（使用全局单例，由 loop.py 注入）
+_MEMORY = None
+
+def _init_memory():
+    global _MEMORY
+    if _MEMORY is None:
+        from memory import MemoryManager
+        _MEMORY = MemoryManager()
+    return _MEMORY
+
+def _save_memory(name: str, body: str, type: str = "project", description: str = "") -> str:
+    mem = _init_memory()
+    entry = mem.save(name, body, type, description)
+    return f"Saved memory '{entry.name}' ({entry.type})"
+
+def _search_memory(keyword: str) -> str:
+    mem = _init_memory()
+    results = mem.search(keyword)
+    if not results:
+        return "No memories found."
+    return "\n\n".join(
+        f"[{e.type}] {e.name}: {e.body[:300]}" for e in results
+    )
+
+def _list_memories() -> str:
+    mem = _init_memory()
+    entries = mem.load_all()
+    if not entries:
+        return "No memories saved."
+    return "\n".join(
+        f"- [{e.type}] {e.name}: {e.description}" for e in entries
+    )
+
+def _delete_memory(name: str) -> str:
+    mem = _init_memory()
+    if mem.delete(name):
+        return f"Deleted memory '{name}'"
+    return f"Memory '{name}' not found"
+
+
 # 工具映射表
 handlers: dict[str, callable] = {
     "bash": _bash,
@@ -235,9 +352,13 @@ handlers: dict[str, callable] = {
     "todo": lambda items: TODO.update(items),
     "load_skill": _load_skill,
     "compact": _compact,
+    "save_memory": _save_memory,
+    "search_memory": _search_memory,
+    "list_memories": _list_memories,
+    "delete_memory": _delete_memory,
 }
 
 
 # 工具分类（单一来源：permission 模块从此处读取）
-READ_ONLY_TOOLS = {"read_file", "load_skill", "todo", "compact", "task"}
-WRITE_TOOLS     = {"write_file", "edit_file", "bash"}
+READ_ONLY_TOOLS = {"read_file", "load_skill", "todo", "compact", "task", "search_memory", "list_memories"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory"}
