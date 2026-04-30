@@ -23,6 +23,7 @@ from tools.message import normalize_messages
 from utils.logging import save_log
 from utils.system_prompt import SYSTEM
 from permission import PermissionManager, MODES
+from hook import HookManager
 from compression.context import (
     CompactState,
     persist_large_output,
@@ -45,6 +46,9 @@ COMPACT_STATE = CompactState()
 
 # 权限管理器（全局单例，模式可在运行时通过 /mode 切换）
 PERMS = PermissionManager(mode="default")
+
+# Hook 管理器（全局单例，从 .hooks.json 加载配置）
+HOOKS = HookManager()
 
 
 @dataclass
@@ -95,11 +99,30 @@ def turn(state: LoopState, user_text: str) -> str | None:
         manual_compact = False # 是否调用 Compact 工具
         compact_focus = None
 
-        # 工具执行（权限管道：deny → mode → allow → ask）
+        # 工具执行（hook → 权限管道：deny → mode → allow → ask）
         for tc in response.choices[0].message.tool_calls:
             raw = tc.function.arguments
             args = raw if isinstance(raw, dict) else (json.loads(raw) if raw else {})
             tool_name = tc.function.name
+
+            # ---- PreToolUse hook（权限检查之前） ----
+            pre = HOOKS.run("PreToolUse", tool_name, tool_input=args)
+            # hook 可以替换工具输入
+            if pre.updated_input:
+                args = pre.updated_input
+            # hook 阻止：跳过权限检查和工具执行
+            if pre.blocked:
+                output = f"Blocked by hook: {pre.block_reason}"
+                print(f"  [HOOK BLOCKED] {tool_name}: {pre.block_reason}")
+                output = persist_large_output(tc.id, output)
+                state.messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": output,
+                })
+                continue
+            # 收集 PreToolUse 注入的消息（延迟到工具执行后一起追加）
+            hook_msgs = list(pre.messages) + list(pre.additional_context)
 
             # ---- 权限检查 ----
             decision = PERMS.check(tool_name, args)
@@ -126,6 +149,18 @@ def turn(state: LoopState, user_text: str) -> str | None:
 
             # 工具执行结果过长时持久化并替换为占位符
             output = persist_large_output(tc.id, output)
+
+            # ---- PostToolUse hook（工具执行之后） ----
+            post = HOOKS.run(
+                "PostToolUse", tool_name,
+                tool_input=args, tool_output=str(output),
+            )
+            # 追加 PreToolUse + PostToolUse 注入的消息
+            for msg in hook_msgs + post.messages + post.additional_context:
+                state.messages.append({
+                    "role": "user",
+                    "content": f"[Hook note] {msg}",
+                })
 
             # 为压缩后的摘要保存文件访问记录
             if tool_name == "read_file" and "path" in args:
@@ -214,4 +249,15 @@ if __name__ == "__main__":
     state = LoopState(
         messages=[{"role": "system", "content": SYSTEM}],
     )
+
+    # ---- SessionStart hook ----
+    start_result = HOOKS.run("SessionStart")
+    for msg in start_result.messages:
+        print(f"  [Hook] {msg}")
+    for ctx in start_result.additional_context:
+        state.messages.append({
+            "role": "system",
+            "content": f"[Hook context] {ctx}",
+        })
+
     agent_loop(state)
