@@ -32,6 +32,7 @@ from compression.context import (
     track_recent_file,
 )
 from memory import MemoryManager
+from utils.error_recovery import RecoveryState, call_with_recovery, APIRetryError
 
 load_dotenv(override=True)
 
@@ -61,6 +62,9 @@ PROMPT_BUILDER = SystemPromptBuilder(
     memory_manager=MEMORY,
 )
 
+# 错误恢复状态（全局单例）
+RECOVERY_STATE = RecoveryState()
+
 
 @dataclass
 class LoopState:
@@ -73,17 +77,38 @@ def turn(state: LoopState, user_text: str) -> str | None:
 
     state.messages.append({"role": "user", "content": user_text})
 
+    # compact 函数（传给恢复器）
+    def do_compact():
+        return compact_history(client, MODEL, state.messages, COMPACT_STATE)
+
     while True:
         # API 调用前压缩（两层：旧工具结果 + 上下文过大时自动摘要）
         pre_api_compress(client, MODEL, state.messages, COMPACT_STATE)
 
-        # API 调用
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=normalize_messages(state.messages),
-            tools=_tools,
-            temperature=0.7,
-        )
+        # 带错误恢复的 API 调用
+        try:
+            response, action = call_with_recovery(
+                client=client,
+                model=MODEL,
+                state_messages=state.messages,
+                tools=_tools,
+                compact_fn=do_compact,
+                recovery_state=RECOVERY_STATE,
+                temperature=0.7,
+            )
+        except APIRetryError as e:
+            print(f"[Error] {e}")
+            return None
+
+        # 策略 1: 输出截断 → 追加续写消息后重新调用
+        if action == "continue":
+            state.messages.append({
+                "role": "assistant",
+                "content": response.choices[0].message.content,
+            })
+            from utils.error_recovery import CONTINUATION_MESSAGE
+            state.messages.append({"role": "user", "content": CONTINUATION_MESSAGE})
+            continue
 
         msg = {
             "role": "assistant",
