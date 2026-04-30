@@ -19,7 +19,7 @@ SUBAGENT_TOOLS = [
 
 def run_subagent(prompt: str, description: str = "") -> str:
     # 生成一个具有全新上下文的子代理，并返回其最终文本响应。
-    from tools.message import normalize_messages
+    from context.messages import normalize_messages
     from tools.registry import handlers
 
     messages: list[dict] = [

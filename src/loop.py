@@ -19,9 +19,9 @@ from openai import OpenAI
 
 from tools.registry import _tools, handlers
 from tools.todo import TODO
-from tools.message import normalize_messages
+from tools.sandbox import WORKDIR
 from utils.logging import save_log
-from utils.system_prompt import SYSTEM
+from context import SystemPromptBuilder, normalize_messages
 from permission import PermissionManager, MODES
 from hook import HookManager
 from compression.context import (
@@ -31,6 +31,7 @@ from compression.context import (
     compact_history,
     track_recent_file,
 )
+from memory import MemoryManager
 
 load_dotenv(override=True)
 
@@ -49,6 +50,16 @@ PERMS = PermissionManager(mode="default")
 
 # Hook 管理器（全局单例，从 .hooks.json 加载配置）
 HOOKS = HookManager()
+
+# Memory 管理器（全局单例）
+MEMORY = MemoryManager()
+
+# 系统提示词构建器（全局单例）
+PROMPT_BUILDER = SystemPromptBuilder(
+    workdir=WORKDIR,
+    tools=_tools,
+    memory_manager=MEMORY,
+)
 
 
 @dataclass
@@ -247,8 +258,13 @@ if __name__ == "__main__":
     print(f"[Permission mode: {PERMS.mode}]")
 
     state = LoopState(
-        messages=[{"role": "system", "content": SYSTEM}],
+        messages=[{"role": "system", "content": PROMPT_BUILDER.build()}],
     )
+
+    # 记忆已由 PROMPT_BUILDER.build() 自动注入
+    entries = MEMORY.load_all()
+    if entries:
+        print(f"[Memory] loaded {len(entries)} entries")
 
     # ---- SessionStart hook ----
     start_result = HOOKS.run("SessionStart")

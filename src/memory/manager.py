@@ -196,7 +196,7 @@ class MemoryManager:
         self._rebuild_index()
         return True
 
-    def get_context_prompt(self, max_chars: int = 4000) -> str:
+    def get_memory_context_prompt(self, max_chars: int = 4000) -> str:
         """生成一段适合注入系统提示词的记忆上下文文本。"""
         entries = self.load_all()
         if not entries:

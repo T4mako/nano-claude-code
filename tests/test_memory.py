@@ -149,21 +149,21 @@ def test_frontmatter_roundtrip():
         cleanup(tmp)
 
 
-def test_get_context_prompt():
+def test_get_memory_context_prompt():
     """context prompt 正确拼接，超长时截断。"""
     mem, tmp = make_tmp_manager()
     try:
-        assert mem.get_context_prompt() == ""  # 空记忆
+        assert mem.get_memory_context_prompt() == ""  # 空记忆
 
         mem.save("a", "aaa", "user")
-        ctx = mem.get_context_prompt()
+        ctx = mem.get_memory_context_prompt()
         assert "## a [user]" in ctx
         assert "aaa" in ctx
 
         # max_chars 截断测试
-        ctx_short = mem.get_context_prompt(max_chars=5)
+        ctx_short = mem.get_memory_context_prompt(max_chars=5)
         assert ctx_short == ""  # 内容超过 5 字符，被截断到 0 条
-        print("  PASS test_get_context_prompt")
+        print("  PASS test_get_memory_context_prompt")
     finally:
         cleanup(tmp)
 
@@ -207,7 +207,7 @@ if __name__ == "__main__":
     test_delete()
     test_memory_md_index_rebuild()
     test_frontmatter_roundtrip()
-    test_get_context_prompt()
+    test_get_memory_context_prompt()
     test_all_memory_types()
     test_name_sanitization()
     print("\nAll tests passed.")
