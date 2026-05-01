@@ -20,6 +20,7 @@ from openai import OpenAI
 from tools.registry import _tools, handlers
 from tools.sandbox import WORKDIR
 from tasks.manager import TASK_MANAGER
+from tasks.scheduler import SCHEDULER
 from utils.logging import save_log
 from context import SystemPromptBuilder, normalize_messages
 from permission import PermissionManager, MODES
@@ -208,7 +209,9 @@ def turn(state: LoopState, user_text: str) -> str | None:
                 "content": output,
             })
 
-            if tool_name in ("task_create", "task_update", "task_list", "task_get"):
+            if tool_name in ("task_create", "task_update", "task_list", "task_get",
+                              "background_run", "background_output", "background_stop", "background_list",
+                              "cron_create", "cron_delete", "cron_list"):
                 used_task = True
                 TASK_MANAGER.note_task_used()
 
@@ -234,6 +237,12 @@ def agent_loop(state: LoopState) -> None:
 
     try:
         while True:
+            # ---- Drain 定时任务通知 ----
+            notifications = SCHEDULER.drain_notifications()
+            for note in notifications:
+                print(f"[Cron 通知] {note[:120]}")
+                state.messages.append({"role": "user", "content": note})
+
             try:
                 query = input("\033[36m>> \033[0m") # 获取用户输入
             except (EOFError, KeyboardInterrupt):
@@ -299,4 +308,15 @@ if __name__ == "__main__":
             "content": f"[Hook context] {ctx}",
         })
 
-    agent_loop(state)
+    # ---- 启动定时任务调度器 ----
+    SCHEDULER.start()
+    missed = SCHEDULER.detect_missed_tasks()
+    if missed:
+        print(f"[Cron] 发现 {len(missed)} 个错过的定时任务：")
+        for m in missed:
+            print(f"  - {m['id']} ({m['cron']}): {m['prompt'][:60]}")
+
+    try:
+        agent_loop(state)
+    finally:
+        SCHEDULER.stop()

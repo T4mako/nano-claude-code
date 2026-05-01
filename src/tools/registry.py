@@ -3,6 +3,8 @@ import shutil
 import subprocess
 from tools.sandbox import WORKDIR, safe_path
 from tasks.manager import TASK_MANAGER
+from tasks.background import BACKGROUND_MANAGER
+from tasks.scheduler import SCHEDULER
 
 
 def _resolve_shell() -> str:
@@ -180,6 +182,105 @@ _tools = [
     {
         "type": "function",
         "function": {
+            "name": "background_run",
+            "description": "Run a shell command in the background. Returns immediately with a task ID. Use background_output to read results later.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Shell command to run in background."},
+                    "description": {"type": "string", "description": "Short label for the background task."},
+                    "timeout": {"type": "integer", "description": "Timeout in seconds. 0 means no limit."},
+                },
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "background_output",
+            "description": "Get output from a background task. Use block=true to wait for completion.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "integer", "description": "The background task ID."},
+                    "block": {"type": "boolean", "description": "Whether to block until the task completes."},
+                    "timeout": {"type": "integer", "description": "Max seconds to wait when blocking."},
+                },
+                "required": ["task_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "background_stop",
+            "description": "Stop a running background task by its ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "integer", "description": "The background task ID to stop."},
+                },
+                "required": ["task_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "background_list",
+            "description": "List all background tasks with their status.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cron_create",
+            "description": "Schedule a recurring or one-shot task with a cron expression. The prompt is injected into the conversation when the schedule matches.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "cron": {"type": "string", "description": "5-field cron expression: 'min hour dom month dow'"},
+                    "prompt": {"type": "string", "description": "The prompt to inject when the task fires."},
+                    "recurring": {"type": "boolean", "description": "true=repeat until 7-day expiry, false=fire once then delete. Default true."},
+                    "durable": {"type": "boolean", "description": "true=persist to .claude/scheduled_tasks.json, false=session-only. Default false."},
+                },
+                "required": ["cron", "prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cron_delete",
+            "description": "Delete a scheduled task by ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "The scheduled task ID to delete."},
+                },
+                "required": ["task_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cron_list",
+            "description": "List all scheduled (cron) tasks with their status.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "compact",
             "description": (
                 "Summarize the conversation so far to free up context space. "
@@ -345,6 +446,36 @@ def _compact(focus: str = "") -> str:
 
 
 # Task 工具（持久化任务图）
+# 后台任务工具
+def _background_run(command: str, description: str = "", timeout: int = 0) -> str:
+    return BACKGROUND_MANAGER.start(command, description, timeout)
+
+
+def _background_output(task_id: int, block: bool = False, timeout: int = 30) -> str:
+    return BACKGROUND_MANAGER.output(task_id, block, timeout)
+
+
+def _background_stop(task_id: int) -> str:
+    return BACKGROUND_MANAGER.stop(task_id)
+
+
+def _background_list() -> str:
+    return BACKGROUND_MANAGER.list_all()
+
+
+# Cron 定时任务工具
+def _cron_create(cron: str, prompt: str, recurring: bool = True, durable: bool = False) -> str:
+    return SCHEDULER.create(cron, prompt, recurring, durable)
+
+
+def _cron_delete(task_id: str) -> str:
+    return SCHEDULER.delete(task_id)
+
+
+def _cron_list() -> str:
+    return SCHEDULER.list_tasks()
+
+
 def _task_create(subject: str, description: str = "", activeForm: str = "") -> str:
     return TASK_MANAGER.create(subject, description)
 
@@ -414,6 +545,13 @@ handlers: dict[str, callable] = {
     "task_update": _task_update,
     "task_list": _task_list,
     "task_get": _task_get,
+    "background_run": _background_run,
+    "background_output": _background_output,
+    "background_stop": _background_stop,
+    "background_list": _background_list,
+    "cron_create": _cron_create,
+    "cron_delete": _cron_delete,
+    "cron_list": _cron_list,
     "load_skill": _load_skill,
     "compact": _compact,
     "save_memory": _save_memory,
@@ -424,5 +562,5 @@ handlers: dict[str, callable] = {
 
 
 # 工具分类（单一来源：permission 模块从此处读取）
-READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories"}
-WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update"}
+READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete"}
