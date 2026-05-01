@@ -18,8 +18,8 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from tools.registry import _tools, handlers
-from tools.todo import TODO
 from tools.sandbox import WORKDIR
+from tasks.manager import TASK_MANAGER
 from utils.logging import save_log
 from context import SystemPromptBuilder, normalize_messages
 from permission import PermissionManager, MODES
@@ -131,7 +131,7 @@ def turn(state: LoopState, user_text: str) -> str | None:
             state.turn_count += 1
             return response.choices[0].message.content
 
-        used_todo = False   # 是否调用 Todo 工具
+        used_task = False    # 是否调用 Task 工具
         manual_compact = False # 是否调用 Compact 工具
         compact_focus = None
 
@@ -208,8 +208,9 @@ def turn(state: LoopState, user_text: str) -> str | None:
                 "content": output,
             })
 
-            if tool_name == "todo":
-                used_todo = True
+            if tool_name in ("task_create", "task_update", "task_list", "task_get"):
+                used_task = True
+                TASK_MANAGER.note_task_used()
 
             if tool_name == "compact":
                 manual_compact = True
@@ -221,15 +222,12 @@ def turn(state: LoopState, user_text: str) -> str | None:
                 client, MODEL, state.messages, COMPACT_STATE, focus=compact_focus,
             )
 
-        # 未更新计划时，记录并可能注入提醒
-        if not used_todo:
-            TODO.note_round_without_update()
-            reminder = TODO.reminder()
-            if reminder:
-                state.messages.append({
-                    "role": "user",
-                    "content": reminder,
-                })
+        # 每隔几轮提醒检查任务状态
+        if not used_task:
+            TASK_MANAGER.note_turn_without_use()
+        reminder = TASK_MANAGER.reminder()
+        if reminder:
+            state.messages.append({"role": "user", "content": reminder})
 
 def agent_loop(state: LoopState) -> None:
     log_path = save_log(state.messages, MODEL, state.turn_count, tools=_tools)

@@ -12,7 +12,7 @@ client = OpenAI(
 MODEL = os.getenv("MODEL_ID", "")
 
 # Subagent 只获取父 Agent 工具的一部分，避免权限过大。
-_EXCLUDED = {"task", "todo"}
+_EXCLUDED = {"sub_agent", "task_create", "task_update", "task_list", "task_get"}
 SUBAGENT_TOOLS = [
     t for t in PARENT_TOOLS if t["function"]["name"] not in _EXCLUDED
 ]

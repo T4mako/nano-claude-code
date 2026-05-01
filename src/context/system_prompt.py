@@ -60,9 +60,9 @@ class SystemPromptBuilder:
             "Use the provided tools to explore, read, write, and edit files.\n"
             "Always verify before assuming. Prefer reading files over guessing.\n"
             "Use Windows-compatible commands (dir, type, findstr, etc.).\n"
-            "Use the todo tool for multi-step work. "
-            "Keep exactly one step in_progress when a task has multiple steps. "
-            "Refresh the plan as work advances. Prefer tools over prose."
+            "Use task_create/task_update/task_list for multi-step work. "
+            "Keep exactly one task in_progress at a time. "
+            "Tasks persist across sessions on disk. Prefer tools over prose."
         )
 
     # ------------------------------------------------------------------

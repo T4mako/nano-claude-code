@@ -2,7 +2,7 @@ import os
 import shutil
 import subprocess
 from tools.sandbox import WORKDIR, safe_path
-from tools.todo import TODO
+from tasks.manager import TASK_MANAGER
 
 
 def _resolve_shell() -> str:
@@ -80,7 +80,7 @@ _tools = [
     {
         "type": "function",
         "function": {
-            "name": "task",
+            "name": "sub_agent",
             "description": "Spawn a subagent with fresh context. It shares the filesystem but not conversation history.",
             "parameters": {
                 "type": "object",
@@ -107,31 +107,73 @@ _tools = [
     {
         "type": "function",
         "function": {
-            "name": "todo",
-            "description": "Rewrite the current session plan for multi-step work.",
+            "name": "task_create",
+            "description": "Create a new persistent task. Tasks survive across sessions.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "items": {
+                    "subject": {"type": "string", "description": "Brief task title."},
+                    "description": {"type": "string", "description": "Detailed task description."},
+                    "activeForm": {"type": "string", "description": "Optional present-continuous label for in_progress tasks."},
+                },
+                "required": ["subject"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "task_update",
+            "description": "Update a task's status, owner, or dependencies.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "integer", "description": "The task ID to update."},
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "in_progress", "completed", "deleted"],
+                        "description": "New status for the task.",
+                    },
+                    "owner": {"type": "string", "description": "Set when a teammate claims the task."},
+                    "subject": {"type": "string", "description": "New subject (rename)."},
+                    "description": {"type": "string", "description": "New description."},
+                    "addBlockedBy": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "content": {"type": "string"},
-                                "status": {
-                                    "type": "string",
-                                    "enum": ["pending", "in_progress", "completed"],
-                                },
-                                "activeForm": {
-                                    "type": "string",
-                                    "description": "Optional present-continuous label.",
-                                },
-                            },
-                            "required": ["content", "status"],
-                        },
+                        "items": {"type": "integer"},
+                        "description": "Task IDs that must complete before this one.",
+                    },
+                    "addBlocks": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "Task IDs that this task blocks (bidirectional).",
                     },
                 },
-                "required": ["items"],
+                "required": ["task_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "task_list",
+            "description": "List all tasks with status and dependency summary.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "task_get",
+            "description": "Get full details of a task by ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "integer", "description": "The task ID."},
+                },
+                "required": ["task_id"],
             },
         },
     },
@@ -285,7 +327,7 @@ def _edit_file(path: str, old_text: str, new_text: str) -> str:
         return f"Error: {e}"
 
 
-def _task(prompt: str, description: str = "") -> str:
+def _sub_agent(prompt: str, description: str = "") -> str:
     """Delegate to a subagent with fresh context isolation."""
     from agents.subagent import run_subagent
 
@@ -300,6 +342,25 @@ def _load_skill(name: str) -> str:
 def _compact(focus: str = "") -> str:
     # 占位符——实际的压缩操作将在本循环返回后由循环处理
     return "Compacting conversation..."
+
+
+# Task 工具（持久化任务图）
+def _task_create(subject: str, description: str = "", activeForm: str = "") -> str:
+    return TASK_MANAGER.create(subject, description)
+
+
+def _task_update(task_id: int, status: str = None, owner: str = None,
+                 subject: str = None, description: str = None,
+                 addBlockedBy: list = None, addBlocks: list = None) -> str:
+    return TASK_MANAGER.update(task_id, status, owner, subject, description, addBlockedBy, addBlocks)
+
+
+def _task_list() -> str:
+    return TASK_MANAGER.list_all()
+
+
+def _task_get(task_id: int) -> str:
+    return TASK_MANAGER.get(task_id)
 
 
 # Memory 工具（使用全局单例，由 loop.py 注入）
@@ -348,8 +409,11 @@ handlers: dict[str, callable] = {
     "read_file": _read_file,
     "write_file": _write_file,
     "edit_file": _edit_file,
-    "task": _task,
-    "todo": lambda items: TODO.update(items),
+    "sub_agent": _sub_agent,
+    "task_create": _task_create,
+    "task_update": _task_update,
+    "task_list": _task_list,
+    "task_get": _task_get,
     "load_skill": _load_skill,
     "compact": _compact,
     "save_memory": _save_memory,
@@ -360,5 +424,5 @@ handlers: dict[str, callable] = {
 
 
 # 工具分类（单一来源：permission 模块从此处读取）
-READ_ONLY_TOOLS = {"read_file", "load_skill", "todo", "compact", "task", "search_memory", "list_memories"}
-WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory"}
+READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update"}

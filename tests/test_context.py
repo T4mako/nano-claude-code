@@ -100,7 +100,7 @@ def test_build_core():
         prompt = builder.build()
         assert "coding agent" in prompt
         assert str(tmp) in prompt
-        assert "todo" in prompt.lower()
+        assert "task" in prompt.lower()
         print("  PASS test_build_core")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
