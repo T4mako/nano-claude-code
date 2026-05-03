@@ -126,7 +126,7 @@ class BackgroundTaskManager:
             self._tasks[task_id] = task
             self._processes[task_id] = proc
 
-        # 启动监控线程，进程结束后自动更新状态
+        # 启动后台监控线程，进程结束后自动更新状态
         monitor = threading.Thread(
             target=self._monitor_process,
             args=(task_id, timeout),

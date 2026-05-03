@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -281,6 +282,133 @@ _tools = [
     {
         "type": "function",
         "function": {
+            "name": "spawn_teammate",
+            "description": "Spawn a persistent named teammate that runs in its own thread with its own agent loop. Unlike sub_agent, a teammate stays alive and can receive messages via inbox.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Unique name for the teammate."},
+                    "role": {"type": "string", "description": "Role description (e.g. 'coder', 'reviewer')."},
+                    "prompt": {"type": "string", "description": "Initial task instruction for the teammate."},
+                },
+                "required": ["name", "role", "prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_teammates",
+            "description": "List all teammates with their name, role, and status.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_message",
+            "description": "Send a message to a teammate's inbox. The teammate will read it on its next work cycle.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Recipient teammate name."},
+                    "content": {"type": "string", "description": "Message content."},
+                    "msg_type": {
+                        "type": "string",
+                        "enum": ["message", "broadcast", "shutdown_request", "shutdown_response", "task_assignment", "task_result", "status_update"],
+                        "description": "Message type. Default: 'message'.",
+                    },
+                },
+                "required": ["to", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_inbox",
+            "description": "Read and drain your own inbox. Returns all pending messages and clears the inbox.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "broadcast",
+            "description": "Send a message to all teammates (excluding yourself).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "Message content to broadcast."},
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "shutdown_request",
+            "description": "Request a teammate to shut down gracefully. Creates a protocol request with request_id for tracking. The teammate will decide whether to approve.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "teammate": {"type": "string", "description": "Teammate name to request shutdown."},
+                },
+                "required": ["teammate"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "plan_approval",
+            "description": "Approve or reject a teammate's submitted plan. Provide request_id, approve boolean, and optional feedback.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "request_id": {"type": "string", "description": "The plan approval request ID."},
+                    "approve": {"type": "boolean", "description": "true to approve, false to reject."},
+                    "feedback": {"type": "string", "description": "Optional feedback for the teammate."},
+                },
+                "required": ["request_id", "approve"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "request_status",
+            "description": "Check the status of a protocol request (shutdown or plan approval) by request_id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "request_id": {"type": "string", "description": "The request ID to check."},
+                },
+                "required": ["request_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_requests",
+            "description": "List all protocol requests (shutdown and plan approval) with their status.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "compact",
             "description": (
                 "Summarize the conversation so far to free up context space. "
@@ -476,6 +604,78 @@ def _cron_list() -> str:
     return SCHEDULER.list_tasks()
 
 
+# Agent Teams 工具（使用全局单例，延迟初始化）
+_BUS = None
+_TEAM = None
+_REQUEST_STORE = None
+
+def _init_teams():
+    """延迟初始化 MessageBus、RequestStore 和 TeammateManager。"""
+    global _BUS, _TEAM, _REQUEST_STORE
+    if _BUS is None:
+        from agents.message_bus import MessageBus
+        inbox_dir = WORKDIR / ".team" / "inbox"
+        _BUS = MessageBus(inbox_dir)
+    if _REQUEST_STORE is None:
+        from agents.protocols import RequestStore
+        _REQUEST_STORE = RequestStore(WORKDIR / ".team" / "requests")
+    if _TEAM is None:
+        from agents.teammate_manager import TeammateManager
+        _TEAM = TeammateManager(WORKDIR / ".team", _BUS, workdir=WORKDIR, request_store=_REQUEST_STORE)
+    return _BUS, _TEAM, _REQUEST_STORE
+
+
+def _spawn_teammate(name: str, role: str, prompt: str) -> str:
+    _, team, _ = _init_teams()
+    return team.spawn(name, role, prompt)
+
+
+def _list_teammates() -> str:
+    _, team, _ = _init_teams()
+    return team.list_all()
+
+
+def _send_message(to: str, content: str, msg_type: str = "message") -> str:
+    bus, _, _ = _init_teams()
+    return bus.send("lead", to, content, msg_type)
+
+
+def _read_inbox() -> str:
+    bus, _, _ = _init_teams()
+    msgs = bus.read_inbox("lead")
+    return json.dumps(msgs, ensure_ascii=False, indent=2)
+
+
+def _broadcast(content: str) -> str:
+    bus, team, _ = _init_teams()
+    return bus.broadcast("lead", content, team.member_names())
+
+
+# 协议工具
+def _shutdown_request(teammate: str) -> str:
+    from agents.protocols import create_shutdown_request
+    bus, _, req_store = _init_teams()
+    return create_shutdown_request(req_store, bus, teammate)
+
+
+def _plan_approval(request_id: str, approve: bool, feedback: str = "") -> str:
+    from agents.protocols import handle_plan_review
+    bus, _, req_store = _init_teams()
+    return handle_plan_review(req_store, bus, request_id, approve, feedback)
+
+
+def _request_status(request_id: str) -> str:
+    from agents.protocols import check_request_status
+    _, _, req_store = _init_teams()
+    return check_request_status(req_store, request_id)
+
+
+def _list_requests() -> str:
+    from agents.protocols import list_requests
+    _, _, req_store = _init_teams()
+    return list_requests(req_store)
+
+
 def _task_create(subject: str, description: str = "", activeForm: str = "") -> str:
     return TASK_MANAGER.create(subject, description)
 
@@ -552,6 +752,15 @@ handlers: dict[str, callable] = {
     "cron_create": _cron_create,
     "cron_delete": _cron_delete,
     "cron_list": _cron_list,
+    "spawn_teammate": _spawn_teammate,
+    "list_teammates": _list_teammates,
+    "send_message": _send_message,
+    "read_inbox": _read_inbox,
+    "broadcast": _broadcast,
+    "shutdown_request": _shutdown_request,
+    "plan_approval": _plan_approval,
+    "request_status": _request_status,
+    "list_requests": _list_requests,
     "load_skill": _load_skill,
     "compact": _compact,
     "save_memory": _save_memory,
@@ -562,5 +771,5 @@ handlers: dict[str, callable] = {
 
 
 # 工具分类（单一来源：permission 模块从此处读取）
-READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list"}
-WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete"}
+READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list", "list_teammates", "read_inbox", "request_status", "list_requests"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete", "spawn_teammate", "send_message", "broadcast", "shutdown_request", "plan_approval"}

@@ -211,7 +211,9 @@ def turn(state: LoopState, user_text: str) -> str | None:
 
             if tool_name in ("task_create", "task_update", "task_list", "task_get",
                               "background_run", "background_output", "background_stop", "background_list",
-                              "cron_create", "cron_delete", "cron_list"):
+                              "cron_create", "cron_delete", "cron_list",
+                              "spawn_teammate", "list_teammates", "send_message", "read_inbox", "broadcast",
+                              "shutdown_request", "plan_approval", "request_status", "list_requests"):
                 used_task = True
                 TASK_MANAGER.note_task_used()
 
@@ -242,6 +244,18 @@ def agent_loop(state: LoopState) -> None:
             for note in notifications:
                 print(f"[Cron 通知] {note[:120]}")
                 state.messages.append({"role": "user", "content": note})
+
+            # ---- Drain Agent Teams 收件箱 ----
+            from tools.registry import _init_teams
+            bus, _ = _init_teams()
+            inbox_msgs = bus.read_inbox("lead")
+            if inbox_msgs:
+                inbox_text = json.dumps(inbox_msgs, ensure_ascii=False, indent=2)
+                print(f"[团队收件箱] 收到 {len(inbox_msgs)} 条消息")
+                state.messages.append({
+                    "role": "user",
+                    "content": f"<inbox>{inbox_text}</inbox>",
+                })
 
             try:
                 query = input("\033[36m>> \033[0m") # 获取用户输入
