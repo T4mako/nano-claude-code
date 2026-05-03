@@ -62,6 +62,10 @@ TEAMMATE_EXCLUDED_TOOLS = {
     "cron_create", "cron_delete", "cron_list",
     "save_memory", "search_memory", "list_memories", "delete_memory",
     "compact", "load_skill",
+    # worktree 工具由 Lead 统一管理，teammate 不可自行操作
+    "worktree_create", "worktree_list", "worktree_enter", "worktree_status",
+    "worktree_run", "worktree_closeout", "worktree_keep", "worktree_remove",
+    "worktree_events",
 }
 
 # Teammate 状态

@@ -14,6 +14,7 @@ Task Manager -- 持久化任务图，跨会话复用。
 """
 
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,7 +31,7 @@ _STATUS_MARKERS = {
 
 @dataclass
 class TaskRecord:
-    """一条任务的结构化表示。"""
+    """一条任务的结构化表示（含 worktree 绑定信息）。"""
     id: int
     subject: str
     description: str = ""
@@ -38,9 +39,14 @@ class TaskRecord:
     blocked_by: list[int] = field(default_factory=list)
     blocks: list[int] = field(default_factory=list)
     owner: str = ""
+    # worktree 隔离执行字段
+    worktree: str = ""
+    worktree_state: str = "unbound"  # unbound / active / kept / removed
+    last_worktree: str = ""
+    closeout: dict | None = None
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "id": self.id,
             "subject": self.subject,
             "description": self.description,
@@ -48,7 +54,13 @@ class TaskRecord:
             "blockedBy": list(self.blocked_by),
             "blocks": list(self.blocks),
             "owner": self.owner,
+            "worktree": self.worktree,
+            "worktree_state": self.worktree_state,
+            "last_worktree": self.last_worktree,
         }
+        if self.closeout is not None:
+            d["closeout"] = self.closeout
+        return d
 
     @staticmethod
     def from_dict(d: dict) -> "TaskRecord":
@@ -60,6 +72,10 @@ class TaskRecord:
             blocked_by=d.get("blockedBy", []),
             blocks=d.get("blocks", []),
             owner=d.get("owner", ""),
+            worktree=d.get("worktree", ""),
+            worktree_state=d.get("worktree_state", "unbound"),
+            last_worktree=d.get("last_worktree", ""),
+            closeout=d.get("closeout"),
         )
 
 
@@ -139,6 +155,46 @@ class TaskManager:
         )
 
     # ---- public API ----
+
+    def exists(self, task_id: int) -> bool:
+        """检查任务是否存在。"""
+        return self._task_file(task_id).exists()
+
+    def bind_worktree(self, task_id: int, worktree: str, owner: str = "") -> str:
+        """将任务绑定到一个 worktree 执行隔离目录。"""
+        record = self._load(task_id)
+        record.worktree = worktree
+        record.last_worktree = worktree
+        record.worktree_state = "active"
+        if owner:
+            record.owner = owner
+        if record.status == "pending":
+            record.status = "in_progress"
+        self._save(record)
+        return json.dumps(record.to_dict(), indent=2, ensure_ascii=False)
+
+    def unbind_worktree(self, task_id: int) -> str:
+        """解除任务的 worktree 绑定。"""
+        record = self._load(task_id)
+        record.worktree = ""
+        record.worktree_state = "unbound"
+        self._save(record)
+        return json.dumps(record.to_dict(), indent=2, ensure_ascii=False)
+
+    def record_closeout(self, task_id: int, action: str, reason: str = "",
+                        keep_binding: bool = False) -> str:
+        """记录 closeout 操作（kept 或 removed）。"""
+        record = self._load(task_id)
+        record.closeout = {
+            "action": action,
+            "reason": reason,
+            "at": time.time(),
+        }
+        record.worktree_state = action
+        if not keep_binding:
+            record.worktree = ""
+        self._save(record)
+        return json.dumps(record.to_dict(), indent=2, ensure_ascii=False)
 
     def create(self, subject: str, description: str = "", active_form: str = "") -> str:
         """创建新任务，返回 JSON 字符串。"""
@@ -224,6 +280,8 @@ class TaskManager:
             line = f"{marker} #{r.id}: {r.subject}"
             if r.owner:
                 line += f" owner={r.owner}"
+            if r.worktree:
+                line += f" wt={r.worktree}"
             if r.blocked_by:
                 line += f" (blocked by: {r.blocked_by})"
             if r.status == "in_progress" and r.description:

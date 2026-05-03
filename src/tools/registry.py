@@ -535,6 +535,139 @@ _tools = [
             },
         },
     },
+    # ---- Worktree 隔离执行工具 ----
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_create",
+            "description": "Create a git worktree for isolated task execution. Optionally bind to a task ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worktree name (1-40 chars: letters, digits, ., _, -)."},
+                    "task_id": {"type": "integer", "description": "Optional task ID to bind."},
+                    "base_ref": {"type": "string", "description": "Base git ref (default: HEAD)."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_list",
+            "description": "List all worktrees tracked in .worktrees/index.json.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_enter",
+            "description": "Enter or reopen a worktree lane before working in it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worktree name."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_status",
+            "description": "Show git status for one worktree.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worktree name."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_run",
+            "description": "Run a shell command in a named worktree directory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worktree name."},
+                    "command": {"type": "string", "description": "Shell command to run."},
+                },
+                "required": ["name", "command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_closeout",
+            "description": "Close out a worktree lane: keep it for follow-up or remove it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worktree name."},
+                    "action": {"type": "string", "enum": ["keep", "remove"], "description": "Keep or remove the worktree."},
+                    "reason": {"type": "string", "description": "Reason for closeout."},
+                    "force": {"type": "boolean", "description": "Force remove even with uncommitted changes."},
+                    "complete_task": {"type": "boolean", "description": "Mark bound task as completed."},
+                },
+                "required": ["name", "action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_keep",
+            "description": "Mark a worktree as kept without removing it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worktree name."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_remove",
+            "description": "Remove a worktree and optionally mark its bound task completed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worktree name."},
+                    "force": {"type": "boolean", "description": "Force remove."},
+                    "complete_task": {"type": "boolean", "description": "Mark bound task as completed."},
+                    "reason": {"type": "string", "description": "Reason for removal."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "worktree_events",
+            "description": "List recent worktree lifecycle events.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Max events to return (default 20)."},
+                },
+            },
+        },
+    },
 ]
 
 # 具体执行逻辑
@@ -808,6 +941,74 @@ def _claim_task_handler(task_id: int) -> str:
     return claim_task(task_id, owner="lead", source="manual")
 
 
+# Worktree 工具处理器
+
+def _worktree_create(name: str, task_id: int | None = None, base_ref: str = "HEAD") -> str:
+    _, wt = _init_worktrees()
+    return wt.create(name, task_id, base_ref)
+
+
+def _worktree_list() -> str:
+    _, wt = _init_worktrees()
+    return wt.list_all()
+
+
+def _worktree_enter(name: str) -> str:
+    _, wt = _init_worktrees()
+    return wt.enter(name)
+
+
+def _worktree_status(name: str) -> str:
+    _, wt = _init_worktrees()
+    return wt.status(name)
+
+
+def _worktree_run(name: str, command: str) -> str:
+    _, wt = _init_worktrees()
+    return wt.run(name, command)
+
+
+def _worktree_closeout(name: str, action: str, reason: str = "",
+                       force: bool = False, complete_task: bool = False) -> str:
+    _, wt = _init_worktrees()
+    return wt.closeout(name, action, reason, force, complete_task)
+
+
+def _worktree_keep(name: str) -> str:
+    _, wt = _init_worktrees()
+    return wt.keep(name)
+
+
+def _worktree_remove(name: str, force: bool = False,
+                     complete_task: bool = False, reason: str = "") -> str:
+    _, wt = _init_worktrees()
+    return wt.remove(name, force, complete_task, reason)
+
+
+def _worktree_events(limit: int = 20) -> str:
+    ev, _ = _init_worktrees()
+    return ev.list_recent(limit)
+
+
+# Worktree 工具（延迟初始化单例）
+_EVENT_BUS = None
+_WORKTREES = None
+
+def _init_worktrees():
+    """延迟初始化 EventBus 和 WorktreeManager。"""
+    global _EVENT_BUS, _WORKTREES
+    if _EVENT_BUS is None:
+        from worktrees.event_bus import EventBus
+        from tools.sandbox import WORKDIR
+        _EVENT_BUS = EventBus(WORKDIR / ".worktrees" / "events.jsonl")
+    if _WORKTREES is None:
+        from worktrees.manager import WorktreeManager, detect_repo_root
+        from tools.sandbox import WORKDIR
+        repo_root = detect_repo_root(WORKDIR) or WORKDIR
+        _WORKTREES = WorktreeManager(repo_root, TASK_MANAGER, _EVENT_BUS)
+    return _EVENT_BUS, _WORKTREES
+
+
 # Memory 工具（使用全局单例，由 loop.py 注入）
 _MEMORY = None
 
@@ -883,9 +1084,18 @@ handlers: dict[str, callable] = {
     "delete_memory": _delete_memory,
     "idle": _idle,
     "claim_task": _claim_task_handler,
+    "worktree_create": _worktree_create,
+    "worktree_list": _worktree_list,
+    "worktree_enter": _worktree_enter,
+    "worktree_status": _worktree_status,
+    "worktree_run": _worktree_run,
+    "worktree_closeout": _worktree_closeout,
+    "worktree_keep": _worktree_keep,
+    "worktree_remove": _worktree_remove,
+    "worktree_events": _worktree_events,
 }
 
 
 # 工具分类（单一来源：permission 模块从此处读取）
-READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list", "list_teammates", "read_inbox", "request_status", "list_requests", "idle"}
-WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete", "spawn_teammate", "send_message", "broadcast", "shutdown_request", "plan_approval", "claim_task"}
+READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list", "list_teammates", "read_inbox", "request_status", "list_requests", "idle", "worktree_list", "worktree_status", "worktree_enter", "worktree_events"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete", "spawn_teammate", "send_message", "broadcast", "shutdown_request", "plan_approval", "claim_task", "worktree_create", "worktree_run", "worktree_closeout", "worktree_keep", "worktree_remove"}
