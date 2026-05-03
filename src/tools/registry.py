@@ -2,10 +2,17 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+import time
+from pathlib import Path
 from tools.sandbox import WORKDIR, safe_path
 from tasks.manager import TASK_MANAGER
 from tasks.background import BACKGROUND_MANAGER
 from tasks.scheduler import SCHEDULER
+
+# 任务认领事件日志路径
+CLAIM_EVENTS_PATH = WORKDIR / ".tasks" / "claim_events.jsonl"
+_claim_lock = threading.Lock()
 
 
 def _resolve_shell() -> str:
@@ -503,6 +510,31 @@ _tools = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "idle",
+            "description": "Signal that you have no more work. Enters idle polling phase where you auto-claim new tasks from the task board.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "claim_task",
+            "description": "Claim a task from the task board by ID. Only pending tasks without an owner can be claimed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "integer", "description": "The task ID to claim."},
+                },
+                "required": ["task_id"],
+            },
+        },
+    },
 ]
 
 # 具体执行逻辑
@@ -694,6 +726,88 @@ def _task_get(task_id: int) -> str:
     return TASK_MANAGER.get(task_id)
 
 
+# 任务认领相关函数（供 teammate 和 lead 使用）
+
+def _append_claim_event(payload: dict):
+    """追加认领事件到 claim_events.jsonl。"""
+    CLAIM_EVENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with CLAIM_EVENTS_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def is_claimable_task(task: dict, role: str | None = None) -> bool:
+    """判断任务是否可认领：status=pending、无 owner、无 blocker、角色匹配。"""
+    required_role = task.get("claim_role") or task.get("required_role") or ""
+    if required_role and (not role or role != required_role):
+        return False
+    return (
+        task.get("status") == "pending"
+        and not task.get("owner")
+        and not task.get("blockedBy")
+    )
+
+
+def scan_unclaimed_tasks(tasks_dir: Path | None = None, role: str | None = None) -> list[dict]:
+    """扫描 .tasks/ 目录，找出所有可认领的任务。"""
+    tasks_dir = tasks_dir or (WORKDIR / ".tasks")
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+    unclaimed = []
+    for f in sorted(tasks_dir.glob("task_*.json")):
+        try:
+            task = json.loads(f.read_text(encoding="utf-8"))
+            if is_claimable_task(task, role):
+                unclaimed.append(task)
+        except (json.JSONDecodeError, OSError):
+            continue
+    return unclaimed
+
+
+def claim_task(task_id: int, owner: str, role: str | None = None,
+               source: str = "manual") -> str:
+    """
+    线程安全地认领任务。
+    更新任务文件的 owner 和 status，记录认领事件。
+    """
+    tasks_dir = WORKDIR / ".tasks"
+    with _claim_lock:
+        path = tasks_dir / f"task_{task_id}.json"
+        if not path.exists():
+            return f"Error: Task {task_id} not found"
+        try:
+            task = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as e:
+            return f"Error: {e}"
+
+        if not is_claimable_task(task, role):
+            return f"Error: Task {task_id} is not claimable for role={role or '(any)'}"
+
+        task["owner"] = owner
+        task["status"] = "in_progress"
+        task["claimed_at"] = time.time()
+        task["claim_source"] = source
+        path.write_text(json.dumps(task, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    _append_claim_event({
+        "event": "task.claimed",
+        "task_id": task_id,
+        "owner": owner,
+        "role": role,
+        "source": source,
+        "ts": time.time(),
+    })
+    return f"Claimed task #{task_id} for {owner} via {source}"
+
+
+def _idle() -> str:
+    """占位符——实际的空闲轮询逻辑由 TeammateManager 处理。"""
+    return "Entering idle phase. Will poll for new tasks."
+
+
+def _claim_task_handler(task_id: int) -> str:
+    """Lead 或 teammate 认领任务。"""
+    return claim_task(task_id, owner="lead", source="manual")
+
+
 # Memory 工具（使用全局单例，由 loop.py 注入）
 _MEMORY = None
 
@@ -767,9 +881,11 @@ handlers: dict[str, callable] = {
     "search_memory": _search_memory,
     "list_memories": _list_memories,
     "delete_memory": _delete_memory,
+    "idle": _idle,
+    "claim_task": _claim_task_handler,
 }
 
 
 # 工具分类（单一来源：permission 模块从此处读取）
-READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list", "list_teammates", "read_inbox", "request_status", "list_requests"}
-WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete", "spawn_teammate", "send_message", "broadcast", "shutdown_request", "plan_approval"}
+READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list", "list_teammates", "read_inbox", "request_status", "list_requests", "idle"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete", "spawn_teammate", "send_message", "broadcast", "shutdown_request", "plan_approval", "claim_task"}

@@ -37,6 +37,7 @@ from pathlib import Path
 from openai import OpenAI
 
 from tools.sandbox import safe_path
+from tools.registry import scan_unclaimed_tasks, claim_task as _registry_claim_task
 from agents.protocols import (
     RequestStore,
     handle_shutdown_response as _proto_shutdown_response,
@@ -70,6 +71,31 @@ STATUS_SHUTDOWN = "shutdown"
 
 # 最大工作轮数
 MAX_WORK_TURNS = 50
+
+# 空闲轮询参数
+IDLE_POLL_INTERVAL = 5  # 每次轮询间隔（秒）
+IDLE_TIMEOUT = 60       # 空闲超时时间（秒）
+
+
+# ---- 身份重注入（上下文压缩后使用） ----
+
+def make_identity_block(name: str, role: str, team_name: str) -> dict:
+    """生成身份注入消息，在上下文压缩后确保 Agent 记住自己的身份。"""
+    return {
+        "role": "user",
+        "content": (
+            f"<identity>You are '{name}', role: {role}, team: {team_name}. "
+            f"Continue your work.</identity>"
+        ),
+    }
+
+
+def ensure_identity_context(messages: list, name: str, role: str, team_name: str):
+    """确保消息列表首条是身份注入消息（如果不存在则插入）。"""
+    if messages and "<identity>" in str(messages[0].get("content", "")):
+        return
+    messages.insert(0, make_identity_block(name, role, team_name))
+    messages.insert(1, {"role": "assistant", "content": f"I am {name}. Continuing."})
 
 
 class TeammateRecord:
@@ -265,112 +291,194 @@ class TeammateManager:
 
     def _teammate_loop(self, name: str, role: str, prompt: str, system_prompt: str):
         """
-        Teammate 的工作循环。
+        Teammate 的自主工作循环（两阶段：WORK → IDLE）。
 
-        在独立线程中运行：
-        1. 读取 inbox 消息（包括协议请求）
-        2. 将消息注入 LLM 上下文
-        3. 调用 LLM（可使用 shutdown_response / plan_approval 等协议工具）
-        4. 执行工具调用
-        5. 重复直到 LLM 不再调用工具或达到最大轮数
+        WORK 阶段：标准 agent loop，最多 MAX_WORK_TURNS 轮。
+        IDLE 阶段：每 POLL_INTERVAL 秒轮询 inbox 和任务板，
+                   有新消息或可认领任务则恢复工作；超时则关闭。
 
-        协议处理：
-        - shutdown_request: 注入上下文，由 LLM 通过 shutdown_response 工具决定是否同意
-        - plan_approval_response: 注入上下文，LLM 根据审批结果继续工作
+        自主行为：
+        - Teammate 在 IDLE 阶段自动扫描任务板，认领可执行的任务
+        - 上下文压缩后重注入身份信息，防止 Agent 忘记自己的角色
         """
         tools = self._get_teammate_tools()
+        team_name = "default"
 
         messages: list[dict] = [
             {"role": "user", "content": prompt},
         ]
-        should_exit = False
 
-        for turn in range(MAX_WORK_TURNS):
-            # 读取 inbox 消息并注入上下文
-            inbox_msgs = self.bus.read_inbox(name)
-            for msg in inbox_msgs:
-                msg_type = msg.get("type", "")
+        while True:
+            # ========== WORK 阶段 ==========
+            should_exit = False
+            idle_requested = False
 
-                # 协议消息以结构化格式注入，便于 LLM 理解
-                if msg_type == "shutdown_request":
-                    request_id = msg.get("request_id", "")
-                    messages.append({
-                        "role": "user",
-                        "content": (
-                            f"[系统] 收到关闭请求 (request_id={request_id})\n"
-                            f"请使用 shutdown_response 工具回复，approve=true 表示同意关闭，"
-                            f"approve=false 表示拒绝并继续工作。"
-                        ),
-                    })
-                elif msg_type == "plan_approval_response":
-                    approve = msg.get("approve", False)
-                    feedback = msg.get("feedback", "")
-                    request_id = msg.get("request_id", "")
-                    status_text = "已批准" if approve else "已拒绝"
-                    messages.append({
-                        "role": "user",
-                        "content": (
-                            f"[系统] 计划审批结果 (request_id={request_id}): {status_text}\n"
-                            f"反馈: {feedback}"
-                        ),
-                    })
-                else:
-                    messages.append({
-                        "role": "user",
-                        "content": f"[来自 {msg.get('from', '?')} 的消息] {msg.get('content', '')}",
-                    })
+            for _ in range(MAX_WORK_TURNS):
+                # 读取 inbox 消息并注入上下文
+                inbox_msgs = self.bus.read_inbox(name)
+                for msg in inbox_msgs:
+                    msg_type = msg.get("type", "")
 
-            # 如果上一轮已标记退出，不再调用 LLM
-            if should_exit:
-                break
+                    if msg_type == "shutdown_request":
+                        request_id = msg.get("request_id", "")
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                f"[系统] 收到关闭请求 (request_id={request_id})\n"
+                                f"请使用 shutdown_response 工具回复，approve=true 表示同意关闭，"
+                                f"approve=false 表示拒绝并继续工作。"
+                            ),
+                        })
+                    elif msg_type == "plan_approval_response":
+                        approve = msg.get("approve", False)
+                        feedback = msg.get("feedback", "")
+                        request_id = msg.get("request_id", "")
+                        status_text = "已批准" if approve else "已拒绝"
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                f"[系统] 计划审批结果 (request_id={request_id}): {status_text}\n"
+                                f"反馈: {feedback}"
+                            ),
+                        })
+                    else:
+                        messages.append({
+                            "role": "user",
+                            "content": f"[来自 {msg.get('from', '?')} 的消息] {msg.get('content', '')}",
+                        })
 
-            # 调用 LLM
-            try:
-                response = self._client.chat.completions.create(
-                    model=self._model,
-                    messages=[{"role": "system", "content": system_prompt}] + messages,
-                    tools=tools,
-                    temperature=0.7,
-                )
-            except Exception as e:
-                print(f"  [{name}] LLM 调用失败: {e}")
-                break
+                if should_exit:
+                    break
 
-            choice = response.choices[0].message
-
-            # 无工具调用 → 工作完成
-            if not choice.tool_calls:
-                final_text = choice.content or "(无响应)"
-                self.bus.send(name, "lead", final_text, "task_result")
-                print(f"  [{name}] 工作完成: {final_text[:100]}")
-                break
-
-            # 记录 assistant 消息（含工具调用）
-            msg: dict = {"role": "assistant", "content": choice.content}
-            msg["tool_calls"] = [
-                {"id": c.id, "type": "function", "function": c.function}
-                for c in choice.tool_calls
-            ]
-            messages.append(msg)
-
-            # 执行工具调用
-            for tc in choice.tool_calls:
-                raw = tc.function.arguments
-                args = raw if isinstance(raw, dict) else (json.loads(raw) if raw else {})
-                output = self._exec_tool(name, tc.function.name, args)
-                print(f"  [{name}] {tc.function.name}: {str(output)[:120]}")
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": str(output),
-                })
-
-                # 如果 teammate 调用 shutdown_response 且 approve=true，标记退出
-                if tc.function.name == "shutdown_response" and args.get("approve"):
+                # 调用 LLM
+                try:
+                    response = self._client.chat.completions.create(
+                        model=self._model,
+                        messages=[{"role": "system", "content": system_prompt}] + messages,
+                        tools=tools,
+                        temperature=0.7,
+                    )
+                except Exception as e:
+                    print(f"  [{name}] LLM 调用失败: {e}")
                     should_exit = True
+                    break
 
-        # 工作结束，根据退出原因设置状态
-        self._set_status(name, STATUS_SHUTDOWN if should_exit else STATUS_IDLE)
+                choice = response.choices[0].message
+
+                # 无工具调用 → 工作完成
+                if not choice.tool_calls:
+                    final_text = choice.content or "(无响应)"
+                    self.bus.send(name, "lead", final_text, "task_result")
+                    print(f"  [{name}] 工作完成: {final_text[:100]}")
+                    break
+
+                # 记录 assistant 消息（含工具调用）
+                msg: dict = {"role": "assistant", "content": choice.content}
+                msg["tool_calls"] = [
+                    {"id": c.id, "type": "function", "function": c.function}
+                    for c in choice.tool_calls
+                ]
+                messages.append(msg)
+
+                # 执行工具调用
+                for tc in choice.tool_calls:
+                    raw = tc.function.arguments
+                    args = raw if isinstance(raw, dict) else (json.loads(raw) if raw else {})
+                    output = self._exec_tool(name, tc.function.name, args)
+                    print(f"  [{name}] {tc.function.name}: {str(output)[:120]}")
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": str(output),
+                    })
+
+                    # shutdown_response approve=true → 标记退出
+                    if tc.function.name == "shutdown_response" and args.get("approve"):
+                        should_exit = True
+                    # idle 工具 → 进入 IDLE 阶段
+                    if tc.function.name == "idle":
+                        idle_requested = True
+
+                if idle_requested:
+                    break
+
+            # 如果是 shutdown 退出，直接结束
+            if should_exit:
+                self._set_status(name, STATUS_SHUTDOWN)
+                return
+
+            # ========== IDLE 阶段 ==========
+            self._set_status(name, STATUS_IDLE)
+            print(f"  [{name}] 进入空闲轮询（{IDLE_TIMEOUT}s 超时）")
+            resume = False
+            polls = IDLE_TIMEOUT // max(IDLE_POLL_INTERVAL, 1)
+
+            for _ in range(polls):
+                time.sleep(IDLE_POLL_INTERVAL)
+
+                # 检查 inbox 是否有新消息
+                inbox_msgs = self.bus.read_inbox(name)
+                if inbox_msgs:
+                    # 重注入身份信息（上下文可能已压缩）
+                    ensure_identity_context(messages, name, role, team_name)
+                    for msg in inbox_msgs:
+                        msg_type = msg.get("type", "")
+                        if msg_type == "shutdown_request":
+                            self._set_status(name, STATUS_SHUTDOWN)
+                            return
+                        elif msg_type == "plan_approval_response":
+                            approve = msg.get("approve", False)
+                            feedback = msg.get("feedback", "")
+                            request_id = msg.get("request_id", "")
+                            status_text = "已批准" if approve else "已拒绝"
+                            messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"[系统] 计划审批结果 (request_id={request_id}): {status_text}\n"
+                                    f"反馈: {feedback}"
+                                ),
+                            })
+                        else:
+                            messages.append({
+                                "role": "user",
+                                "content": f"[来自 {msg.get('from', '?')} 的消息] {msg.get('content', '')}",
+                            })
+                    print(f"  [{name}] 收到新消息，恢复工作")
+                    resume = True
+                    break
+
+                # 扫描任务板，自动认领可执行任务
+                unclaimed = scan_unclaimed_tasks(role=role)
+                if unclaimed:
+                    task = unclaimed[0]
+                    claim_result = _registry_claim_task(
+                        task["id"], name, role=role, source="auto",
+                    )
+                    if claim_result.startswith("Error:"):
+                        continue
+                    # 将认领的任务注入上下文
+                    ensure_identity_context(messages, name, role, team_name)
+                    task_prompt = (
+                        f"<auto-claimed>Task #{task['id']}: {task['subject']}\n"
+                        f"{task.get('description', '')}</auto-claimed>"
+                    )
+                    messages.append({"role": "user", "content": task_prompt})
+                    messages.append({
+                        "role": "assistant",
+                        "content": f"{claim_result}. Working on it.",
+                    })
+                    print(f"  [{name}] 自动认领任务 #{task['id']}: {task['subject']}")
+                    resume = True
+                    break
+
+            if not resume:
+                # 超时无新工作，关闭
+                print(f"  [{name}] 空闲超时，关闭")
+                self._set_status(name, STATUS_SHUTDOWN)
+                return
+
+            # 恢复工作状态，进入下一轮 WORK 阶段
+            self._set_status(name, STATUS_WORKING)
 
     def _set_status(self, name: str, status: str):
         """更新 teammate 状态并持久化。"""
@@ -417,6 +525,16 @@ class TeammateManager:
             return _proto_plan_approval(
                 self.request_store, self.bus,
                 sender, args["plan"],
+            )
+
+        # 自主工具
+        if tool_name == "idle":
+            return "Entering idle phase. Will poll for new tasks."
+        if tool_name == "claim_task":
+            member = self._find_member(sender)
+            member_role = member.role if member else None
+            return _registry_claim_task(
+                args["task_id"], sender, role=member_role, source="manual",
             )
 
         # 其他工具走 handlers
