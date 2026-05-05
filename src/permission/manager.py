@@ -18,6 +18,21 @@ from tools.registry import WRITE_TOOLS
 
 MODES = ("default", "plan", "auto")
 
+# MCP 工具前缀
+_MCP_PREFIX = "mcp__"
+
+
+def _extract_actual_tool_name(tool_name: str) -> str:
+    """从 ``mcp__{server}__{tool}`` 格式中提取实际工具名。
+
+    如果不是 MCP 工具则原样返回。
+    """
+    if tool_name.startswith(_MCP_PREFIX):
+        parts = tool_name.split("__", 2)
+        if len(parts) == 3:
+            return parts[2]
+    return tool_name
+
 
 class PermissionManager:
     """
@@ -56,8 +71,9 @@ class PermissionManager:
                 }
 
         # Step 2：基于模式的决策
+        # MCP 工具在 plan 模式下被视为写操作（默认阻止）
         if self.mode == "plan":
-            if tool_name in WRITE_TOOLS:
+            if tool_name in WRITE_TOOLS or tool_name.startswith(_MCP_PREFIX):
                 return {
                     "behavior": "deny",
                     "reason": "Plan mode: write operations are blocked",

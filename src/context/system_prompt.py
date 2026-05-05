@@ -62,7 +62,9 @@ class SystemPromptBuilder:
             "Use Windows-compatible commands (dir, type, findstr, etc.).\n"
             "Use task_create/task_update/task_list for multi-step work. "
             "Keep exactly one task in_progress at a time. "
-            "Tasks persist across sessions on disk. Prefer tools over prose."
+            "Tasks persist across sessions on disk. Prefer tools over prose.\n"
+            "MCP tools are prefixed with mcp__{server}__{tool} and are routed to "
+            "external MCP servers. They share the same permission pipeline as native tools."
         )
 
     # ------------------------------------------------------------------

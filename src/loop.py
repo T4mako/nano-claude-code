@@ -17,7 +17,7 @@ except ImportError:
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from tools.registry import _tools, handlers
+from tools.registry import _tools, handlers, build_tool_pool, handle_mcp_or_native, get_mcp_router
 from tools.sandbox import WORKDIR
 from tasks.manager import TASK_MANAGER
 from tasks.scheduler import SCHEDULER
@@ -92,7 +92,7 @@ def turn(state: LoopState, user_text: str) -> str | None:
                 client=client,
                 model=MODEL,
                 state_messages=state.messages,
-                tools=_tools,
+                tools=build_tool_pool(),
                 compact_fn=do_compact,
                 recovery_state=RECOVERY_STATE,
                 temperature=0.7,
@@ -170,8 +170,7 @@ def turn(state: LoopState, user_text: str) -> str | None:
 
             elif decision["behavior"] == "ask":
                 if PERMS.ask_user(tool_name, args):
-                    fn = handlers.get(tool_name)
-                    output = fn(**args) if fn else f"Unknown tool: {tool_name}"
+                    output = handle_mcp_or_native(tool_name, args)
                     print(f"> {tool_name}: {str(output)[:200]}")
                     print()
                 else:
@@ -179,8 +178,7 @@ def turn(state: LoopState, user_text: str) -> str | None:
                     print(f"  [USER DENIED] {tool_name}")
 
             else:  # allow
-                fn = handlers.get(tool_name)
-                output = fn(**args) if fn else f"Unknown tool: {tool_name}"
+                output = handle_mcp_or_native(tool_name, args)
                 print(f"> {tool_name}: {str(output)[:200]}")
                 print()
 
@@ -235,7 +233,7 @@ def turn(state: LoopState, user_text: str) -> str | None:
             state.messages.append({"role": "user", "content": reminder})
 
 def agent_loop(state: LoopState) -> None:
-    log_path = save_log(state.messages, MODEL, state.turn_count, tools=_tools)
+    log_path = save_log(state.messages, MODEL, state.turn_count, tools=build_tool_pool())
 
     try:
         while True:
@@ -247,7 +245,7 @@ def agent_loop(state: LoopState) -> None:
 
             # ---- Drain Agent Teams 收件箱 ----
             from tools.registry import _init_teams
-            bus, _ = _init_teams()
+            bus, _, _ = _init_teams()
             inbox_msgs = bus.read_inbox("lead")
             if inbox_msgs:
                 inbox_text = json.dumps(inbox_msgs, ensure_ascii=False, indent=2)
@@ -285,12 +283,33 @@ def agent_loop(state: LoopState) -> None:
                     print(f"  {i}: {rule}")
                 continue
 
+            # /mcp 命令：显示 MCP 服务器状态
+            if query.strip() == "/mcp":
+                router = get_mcp_router()
+                servers = router.list_servers()
+                if servers:
+                    for s in servers:
+                        status = "已连接" if s["connected"] else "已断开"
+                        print(f"  {s['name']} [{status}]: {s['tool_count']} 个工具")
+                else:
+                    print("  （没有已连接的 MCP 服务器）")
+                continue
+
+            # /tools 命令：显示完整工具池
+            if query.strip() == "/tools":
+                for tool in build_tool_pool():
+                    name = tool["function"]["name"]
+                    prefix = "[MCP] " if name.startswith("mcp__") else "       "
+                    desc = tool["function"].get("description", "")[:60]
+                    print(f"  {prefix}{name}: {desc}")
+                continue
+
             response = turn(state, query)
             if response:
                 print(response)
                 print()
 
-            save_log(state.messages, MODEL, state.turn_count, log_path, tools=_tools) # 会话日志保存
+            save_log(state.messages, MODEL, state.turn_count, log_path, tools=build_tool_pool()) # 会话日志保存
     finally:
         pass
 
@@ -330,7 +349,31 @@ if __name__ == "__main__":
         for m in missed:
             print(f"  - {m['id']} ({m['cron']}): {m['prompt'][:60]}")
 
+    # ---- 初始化 MCP ----
+    from mcp import MCPClient, PluginLoader
+    _plugin_loader = PluginLoader()
+    _mcp_router = get_mcp_router()
+    found_plugins = _plugin_loader.scan()
+    if found_plugins:
+        print(f"[Plugin] 已加载: {', '.join(found_plugins)}")
+        for server_name, config in _plugin_loader.get_mcp_servers().items():
+            mc = MCPClient(
+                server_name,
+                config.get("command", ""),
+                config.get("args", []),
+                config.get("env"),
+            )
+            if mc.connect():
+                tools = mc.list_tools()
+                _mcp_router.register_client(mc)
+                print(f"[MCP] 已连接 {server_name} ({len(tools)} 个工具)")
+            else:
+                print(f"[MCP] 连接失败: {server_name}")
+    mcp_count = len(_mcp_router.get_all_tools())
+    print(f"[工具池: {len(build_tool_pool())} 个工具 ({mcp_count} 来自 MCP)]")
+
     try:
         agent_loop(state)
     finally:
         SCHEDULER.stop()
+        _mcp_router.disconnect_all()

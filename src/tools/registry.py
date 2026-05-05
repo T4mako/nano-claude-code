@@ -668,6 +668,52 @@ _tools = [
             },
         },
     },
+    # ---- MCP 工具管理 ----
+    {
+        "type": "function",
+        "function": {
+            "name": "mcp_list_servers",
+            "description": "List all connected MCP servers and their available tools.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "mcp_connect",
+            "description": "Connect to an MCP server at runtime. The server process is started via stdio.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server_name": {"type": "string", "description": "Unique name for the server."},
+                    "command": {"type": "string", "description": "Command to start the server (e.g. 'npx', 'python')."},
+                    "args": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Command arguments.",
+                    },
+                },
+                "required": ["server_name", "command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "mcp_disconnect",
+            "description": "Disconnect from an MCP server by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server_name": {"type": "string", "description": "The server name to disconnect."},
+                },
+                "required": ["server_name"],
+            },
+        },
+    },
 ]
 
 # 具体执行逻辑
@@ -990,6 +1036,76 @@ def _worktree_events(limit: int = 20) -> str:
     return ev.list_recent(limit)
 
 
+# MCP 管理工具（延迟初始化路由器单例）
+_MCP_ROUTER = None
+
+
+def get_mcp_router():
+    """获取全局 MCP 路由器实例（延迟初始化）。"""
+    global _MCP_ROUTER
+    if _MCP_ROUTER is None:
+        from mcp.router import MCPToolRouter
+        _MCP_ROUTER = MCPToolRouter()
+    return _MCP_ROUTER
+
+
+def _mcp_list_servers() -> str:
+    router = get_mcp_router()
+    servers = router.list_servers()
+    if not servers:
+        return "没有已连接的 MCP 服务器。"
+    lines = []
+    for s in servers:
+        status = "已连接" if s["connected"] else "已断开"
+        lines.append(f"- {s['name']} [{status}]: {s['tool_count']} 个工具 ({s['command']})")
+    return "\n".join(lines)
+
+
+def _mcp_connect(server_name: str, command: str, args: list[str] | None = None) -> str:
+    from mcp.client import MCPClient
+    router = get_mcp_router()
+    if server_name in router.clients:
+        return f"Error: 服务器 '{server_name}' 已存在，请先断开。"
+    client = MCPClient(server_name, command, args)
+    if not client.connect():
+        return f"Error: 无法连接到 MCP 服务器 '{server_name}'。"
+    tools = client.list_tools()
+    router.register_client(client)
+    return f"已连接到 MCP 服务器 '{server_name}'，发现 {len(tools)} 个工具。"
+
+
+def _mcp_disconnect(server_name: str) -> str:
+    router = get_mcp_router()
+    if router.unregister_client(server_name):
+        return f"已断开 MCP 服务器 '{server_name}'。"
+    return f"Error: 未找到服务器 '{server_name}'。"
+
+
+def handle_mcp_or_native(tool_name: str, tool_input: dict) -> str:
+    """统一路由：MCP 工具走路由器，原生工具走 handlers 映射表。"""
+    router = get_mcp_router()
+    if router.is_mcp_tool(tool_name):
+        return router.call(tool_name, tool_input)
+    fn = handlers.get(tool_name)
+    return fn(**tool_input) if fn else f"Unknown tool: {tool_name}"
+
+
+def build_tool_pool() -> list[dict]:
+    """组装完整工具池：原生工具 + MCP 工具。
+
+    原生工具优先——名称冲突时 MCP 工具被跳过，
+    确保本地核心行为始终可预测。
+    """
+    all_tools = list(_tools)
+    router = get_mcp_router()
+    mcp_tools = router.get_all_tools()
+    native_names = {t["function"]["name"] for t in all_tools}
+    for tool in mcp_tools:
+        if tool["function"]["name"] not in native_names:
+            all_tools.append(tool)
+    return all_tools
+
+
 # Worktree 工具（延迟初始化单例）
 _EVENT_BUS = None
 _WORKTREES = None
@@ -1093,9 +1209,12 @@ handlers: dict[str, callable] = {
     "worktree_keep": _worktree_keep,
     "worktree_remove": _worktree_remove,
     "worktree_events": _worktree_events,
+    "mcp_list_servers": _mcp_list_servers,
+    "mcp_connect": _mcp_connect,
+    "mcp_disconnect": _mcp_disconnect,
 }
 
 
 # 工具分类（单一来源：permission 模块从此处读取）
-READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list", "list_teammates", "read_inbox", "request_status", "list_requests", "idle", "worktree_list", "worktree_status", "worktree_enter", "worktree_events"}
-WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete", "spawn_teammate", "send_message", "broadcast", "shutdown_request", "plan_approval", "claim_task", "worktree_create", "worktree_run", "worktree_closeout", "worktree_keep", "worktree_remove"}
+READ_ONLY_TOOLS = {"read_file", "load_skill", "compact", "sub_agent", "task_list", "task_get", "search_memory", "list_memories", "background_output", "background_list", "cron_list", "list_teammates", "read_inbox", "request_status", "list_requests", "idle", "worktree_list", "worktree_status", "worktree_enter", "worktree_events", "mcp_list_servers"}
+WRITE_TOOLS     = {"write_file", "edit_file", "bash", "save_memory", "delete_memory", "task_create", "task_update", "background_run", "background_stop", "cron_create", "cron_delete", "spawn_teammate", "send_message", "broadcast", "shutdown_request", "plan_approval", "claim_task", "worktree_create", "worktree_run", "worktree_closeout", "worktree_keep", "worktree_remove", "mcp_connect", "mcp_disconnect"}
