@@ -21,7 +21,7 @@ from tools.registry import _tools, handlers, build_tool_pool, handle_mcp_or_nati
 from tools.sandbox import WORKDIR
 from tasks.manager import TASK_MANAGER
 from tasks.scheduler import SCHEDULER
-from utils.logging import save_log
+# from utils.logging import save_log
 from context import SystemPromptBuilder, normalize_messages
 from permission import PermissionManager, MODES
 from hook import HookManager
@@ -233,7 +233,7 @@ def turn(state: LoopState, user_text: str) -> str | None:
             state.messages.append({"role": "user", "content": reminder})
 
 def agent_loop(state: LoopState) -> None:
-    log_path = save_log(state.messages, MODEL, state.turn_count, tools=build_tool_pool())
+    # log_path = save_log(state.messages, MODEL, state.turn_count, tools=build_tool_pool())
 
     try:
         while True:
@@ -309,7 +309,7 @@ def agent_loop(state: LoopState) -> None:
                 print(response)
                 print()
 
-            save_log(state.messages, MODEL, state.turn_count, log_path, tools=build_tool_pool()) # 会话日志保存
+            # save_log(state.messages, MODEL, state.turn_count, log_path, tools=build_tool_pool()) # 会话日志保存
     finally:
         pass
 
