@@ -1,0 +1,10 @@
+{
+  "name": "demo",
+  "description": "演示插件，包含一个回显 MCP 服务器",
+  "mcpServers": {
+    "echo": {
+      "command": "uv",
+      "args": ["run", "tests/echo_mcp_server.py"]
+    }
+  }
+}
