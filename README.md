@@ -101,9 +101,21 @@ uv run python src/loop.py
 在项目根目录创建 `.env` 文件：
 
 ```env
-BASE_URL=https://your-api-provider.com/v1
-API_KEY=your-api-key
-MODEL_ID=your-model-name
+ANTHROPIC_BASE_URL=https://your-api-provider.com/v1
+ANTHROPIC_AUTH_TOKEN=your-api-key
+ANTHROPIC_MODEL=your-model-name
+```
+
+`.env` takes priority. If a key is missing there, the app falls back to `~/.claude/settings.json`:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://your-api-provider.com/v1",
+    "ANTHROPIC_AUTH_TOKEN": "your-api-key",
+    "ANTHROPIC_MODEL": "your-model-name"
+  }
+}
 ```
 
 ### 运行

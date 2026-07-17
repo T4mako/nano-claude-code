@@ -1,6 +1,5 @@
 
 import json
-import os
 import sys
 from dataclasses import dataclass, field
 
@@ -14,7 +13,6 @@ try:
 except ImportError:
     pass
 
-from dotenv import load_dotenv
 from openai import OpenAI
 
 from tools.registry import _tools, handlers, build_tool_pool, handle_mcp_or_native, get_mcp_router
@@ -34,15 +32,18 @@ from compression.context import (
 )
 from memory import MemoryManager
 from utils.error_recovery import RecoveryState, call_with_recovery, APIRetryError
+from utils.model_config import get_model_config
 
-load_dotenv(override=True)
+
+
 
 # 创建代理
+MODEL_CONFIG = get_model_config(WORKDIR)
 client = OpenAI(
-    base_url=os.getenv("BASE_URL"),
-    api_key=os.getenv("API_KEY"),
+    base_url=MODEL_CONFIG.base_url,
+    api_key=MODEL_CONFIG.api_key,
 )
-MODEL = os.getenv("MODEL_ID", "")
+MODEL = MODEL_CONFIG.model
 
 # 上下文压缩状态（全局单例）
 COMPACT_STATE = CompactState()
@@ -314,7 +315,7 @@ def agent_loop(state: LoopState) -> None:
         pass
 
 
-if __name__ == "__main__":
+def main() -> None:
     # 启动时选择权限模式
     print(f"Permission modes: {', '.join(MODES)}")
     mode_input = input("Mode [default]: ").strip().lower() or "default"
@@ -377,3 +378,7 @@ if __name__ == "__main__":
     finally:
         SCHEDULER.stop()
         _mcp_router.disconnect_all()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,15 +1,17 @@
 import json
-import os
 
 from openai import OpenAI
 from tools.registry import _tools as PARENT_TOOLS
+from tools.sandbox import WORKDIR
+from utils.model_config import get_model_config
 from utils.subagent_prompt import SUBAGENT_SYSTEM
 
+MODEL_CONFIG = get_model_config(WORKDIR)
 client = OpenAI(
-    base_url=os.getenv("BASE_URL"),
-    api_key=os.getenv("API_KEY"),
+    base_url=MODEL_CONFIG.base_url,
+    api_key=MODEL_CONFIG.api_key,
 )
-MODEL = os.getenv("MODEL_ID", "")
+MODEL = MODEL_CONFIG.model
 
 # Subagent 只获取父 Agent 工具的一部分，避免权限过大。
 _EXCLUDED = {"sub_agent", "task_create", "task_update", "task_list", "task_get"}

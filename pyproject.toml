@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nano-claude-code"
+version = "0.1.0"
+description = "A modular learning implementation of a Claude Code style agent."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "openai>=1.0.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+nano-claude-code = "loop:main"
+ncc = "loop:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+py-modules = ["loop"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = [
+    "agents*",
+    "compression*",
+    "context*",
+    "hook*",
+    "mcp*",
+    "memory*",
+    "permission*",
+    "tasks*",
+    "tools*",
+    "utils*",
+    "worktrees*",
+]

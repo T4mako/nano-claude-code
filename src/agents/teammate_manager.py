@@ -43,6 +43,7 @@ from agents.protocols import (
     handle_shutdown_response as _proto_shutdown_response,
     create_plan_approval as _proto_plan_approval,
 )
+from utils.model_config import get_model_config
 
 
 def _resolve_shell() -> str:
@@ -157,13 +158,14 @@ class TeammateManager:
         self._lock = threading.Lock()
 
         self._load_config()
+        model_config = get_model_config(self.workdir)
 
         # 初始化 LLM 客户端
         self._client = OpenAI(
-            base_url=os.getenv("BASE_URL"),
-            api_key=os.getenv("API_KEY"),
+            base_url=model_config.base_url,
+            api_key=model_config.api_key,
         )
-        self._model = os.getenv("MODEL_ID", "")
+        self._model = model_config.model
 
     def _load_config(self):
         """从 config.json 加载队伍配置。"""
